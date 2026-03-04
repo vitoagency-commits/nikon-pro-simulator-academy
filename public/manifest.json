@@ -1,0 +1,17 @@
+{
+  "name": "Nikon Pro Simulator Academy",
+  "short_name": "Nikon Sim",
+  "description": "Simulatore reflex per imparare a fotografare",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#FFD700",
+  "theme_color": "#000000",
+  "icons": [
+    {
+      "src": "/icon.png",
+      "sizes": "647x641",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
