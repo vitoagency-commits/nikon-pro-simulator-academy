@@ -33,9 +33,11 @@ import {
   Square,
   VolumeX,
   Wifi,
-  ArrowUpSquare
+  ArrowUpSquare,
+  FileText
 } from "lucide-react";
 import { GoogleGenAI, Type } from "@google/genai";
+import { generateManualPDF } from "./utils/pdfGenerator";
 import { CAMERAS, LENSES, SCENES, STUDIO_SCENES, STUDIO_LIGHTS, APERTURES, SHUTTER_SPEEDS, ISOS, SCENE_PRESETS, RELEASE_MODES } from "./constants";
 import { CameraModel, LensModel, Scene, CameraSettings, SensorType, ShootingMode, WhiteBalance, MeteringMode, FocusMode, AFAreaMode, PictureControl, AppMode, StudioBackdrop, StudioSettings, StudioCategory, StudioScene, StudioLight, SceneCategory, LightingCondition, Photo, ReleaseMode } from "./types";
 
@@ -86,15 +88,20 @@ export default function App() {
   const [activeFocusPoint, setActiveFocusPoint] = useState<{x: number, y: number}>({x: 2, y: 1}); // Default center for a 5x3 grid
   const [expandedInfo, setExpandedInfo] = useState<"camera" | "lens" | null>(null);
   const [customScenes, setCustomScenes] = useState<Scene[]>([]);
+  const [customStudioScenes, setCustomStudioScenes] = useState<StudioScene[]>([]);
   const [showCustomSceneModal, setShowCustomSceneModal] = useState(false);
   const [newSceneForm, setNewSceneForm] = useState({ name: "", image: "" });
   const [aiAssistantEnabled, setAiAssistantEnabled] = useState(true);
   const [selectedCategory, setSelectedCategory] = useState<SceneCategory>(SceneCategory.Outdoor);
   const [viewfinderModeEnabled, setViewfinderModeEnabled] = useState(false);
+  const [viewfinderFit, setViewfinderFit] = useState(false);
+  const [galleryFit, setGalleryFit] = useState(false);
+  const [showProFrame, setShowProFrame] = useState(false);
   const [photos, setPhotos] = useState<Photo[]>([]);
   const [showGallery, setShowGallery] = useState(false);
   const [showExposureGuide, setShowExposureGuide] = useState(false);
-  const [masterclassTab, setMasterclassTab] = useState<"theory" | "ai-advice">("theory");
+  const [showLiveHistogram, setShowLiveHistogram] = useState(false);
+  const [masterclassTab, setMasterclassTab] = useState<"theory" | "ai-advice" | "challenges">("theory");
   const [adviceImage, setAdviceImage] = useState<string | null>(null);
   const [adviceSubject, setAdviceSubject] = useState<"people" | "objects" | "animals">("people");
   const [adviceTime, setAdviceTime] = useState("12:00");
@@ -120,6 +127,7 @@ export default function App() {
   }, []);
 
   const allScenes = useMemo(() => [...SCENES, ...customScenes], [customScenes]);
+  const allStudioScenes = useMemo(() => [...STUDIO_SCENES, ...customStudioScenes], [customStudioScenes]);
 
   const filteredScenes = useMemo(() => {
     return allScenes.filter(s => s.category === selectedCategory || !s.category); // !s.category for custom scenes
@@ -128,22 +136,59 @@ export default function App() {
   const handleAddCustomScene = () => {
     if (!newSceneForm.name || !newSceneForm.image) return;
     
-    const newScene: Scene = {
-      id: `custom-${Date.now()}`,
-      name: newSceneForm.name,
-      image: newSceneForm.image,
-      category: selectedCategory,
-      condition: LightingCondition.WindowLight, // Default for custom
-      baseBrightness: 12, // Default brightness for custom scenes
-      description: "Scena personalizzata caricata dall'utente.",
-      tips: "Questa è una tua scena personalizzata. Sperimenta con i parametri per trovare l'esposizione perfetta!",
-      idealSettings: { aperture: 4.0, shutterSpeed: 1/125, iso: 400 } // Default ideal
-    };
+    if (appMode === AppMode.Studio) {
+      const newStudioScene: StudioScene = {
+        id: `custom-studio-${Date.now()}`,
+        name: newSceneForm.name,
+        image: newSceneForm.image,
+        category: studioSettings.category,
+        description: "Soggetto personalizzato caricato dall'utente.",
+        tips: "Questo è un tuo soggetto personalizzato. Sperimenta con le luci dello studio!",
+        baseBrightness: 12,
+      };
+      setCustomStudioScenes(prev => [...prev, newStudioScene]);
+      setStudioSettings(prev => ({ ...prev, selectedSceneId: newStudioScene.id }));
+    } else {
+      const newScene: Scene = {
+        id: `custom-${Date.now()}`,
+        name: newSceneForm.name,
+        image: newSceneForm.image,
+        category: selectedCategory,
+        condition: LightingCondition.WindowLight, // Default for custom
+        baseBrightness: 12, // Default brightness for custom scenes
+        description: "Scena personalizzata caricata dall'utente.",
+        tips: "Questa è una tua scena personalizzata. Sperimenta con i parametri per trovare l'esposizione perfetta!",
+        idealSettings: { aperture: 4.0, shutterSpeed: 1/125, iso: 400 } // Default ideal
+      };
+      setCustomScenes(prev => [...prev, newScene]);
+      setSelectedScene(newScene);
+    }
     
-    setCustomScenes(prev => [...prev, newScene]);
-    setSelectedScene(newScene);
     setNewSceneForm({ name: "", image: "" });
     setShowCustomSceneModal(false);
+  };
+
+  const handleDeleteCustomScene = (id: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    setCustomScenes(prev => {
+      const updated = prev.filter(s => s.id !== id);
+      if (selectedScene.id === id) {
+        setSelectedScene(SCENES[0]);
+      }
+      return updated;
+    });
+  };
+
+  const handleDeleteCustomStudioScene = (id: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    setCustomStudioScenes(prev => {
+      const updated = prev.filter(s => s.id !== id);
+      if (studioSettings.selectedSceneId === id) {
+        const firstDefault = STUDIO_SCENES.find(s => s.category === studioSettings.category) || STUDIO_SCENES[0];
+        setStudioSettings(prevSettings => ({ ...prevSettings, selectedSceneId: firstDefault.id }));
+      }
+      return updated;
+    });
   };
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -278,8 +323,8 @@ export default function App() {
 
   // Simulation Logic
   const selectedStudioScene = useMemo(() => {
-    return STUDIO_SCENES.find(s => s.id === studioSettings.selectedSceneId) || STUDIO_SCENES[0];
-  }, [studioSettings.selectedSceneId]);
+    return allStudioScenes.find(s => s.id === studioSettings.selectedSceneId) || allStudioScenes[0];
+  }, [studioSettings.selectedSceneId, allStudioScenes]);
 
   const selectedStudioLight = useMemo(() => {
     return STUDIO_LIGHTS.find(l => l.id === studioSettings.selectedLightId) || STUDIO_LIGHTS[0];
@@ -521,12 +566,15 @@ export default function App() {
     // 2. Focal length (longer = shallower DOF = more blur)
     // 3. Sensor size (Full frame has shallower DOF than APS-C at same effective focal length)
     
-    const apertureFactor = (selectedLens.minAperture - settings.aperture) / selectedLens.minAperture;
-    const focalFactor = settings.focalLength / 200; // Normalized to 200mm
+    // Advanced DOF calculation:
+    // 1. Distance factor: closer subjects = shallower DOF
+    const distanceFactor = Math.max(0.1, subjectDistance);
+    const focalLengthFactor = Math.pow(settings.focalLength / 50, 2); // Squared relationship
     const sensorFactor = selectedCamera.sensor === SensorType.FullFrame ? 1.5 : 1.0;
+    const apertureFactor = (selectedLens.minAperture - settings.aperture) / selectedLens.minAperture;
     
     // Base blur for the background
-    const baseBlur = Math.max(0, (apertureFactor * 20 * focalFactor * sensorFactor));
+    const baseBlur = Math.max(0, (apertureFactor * 30 * focalLengthFactor * sensorFactor * (1 / distanceFactor)));
     
     // Manual Focus Error
     let focusError = 0;
@@ -537,6 +585,13 @@ export default function App() {
     
     return baseBlur + focusError;
   }, [settings, selectedLens, selectedCamera, focusDistance, subjectDistance]);
+
+  // Vignetting simulation
+  const vignettingAmount = useMemo(() => {
+    // Vignetting is stronger at wide apertures
+    const apertureFactor = (selectedLens.minAperture - settings.aperture) / selectedLens.minAperture;
+    return Math.max(0, apertureFactor * 0.4);
+  }, [settings.aperture, selectedLens]);
 
   // ISO Noise simulation
   const noiseOpacity = useMemo(() => {
@@ -1048,17 +1103,18 @@ export default function App() {
                 )}
 
                 <div 
-                  className="absolute inset-0 bg-cover bg-center transition-all duration-500"
+                  className={`absolute inset-0 ${viewfinderFit ? 'bg-contain' : 'bg-cover'} bg-no-repeat bg-center transition-all duration-500`}
                   style={{ 
                     backgroundImage: `url(${appMode === AppMode.Studio ? selectedStudioScene.image : selectedScene.image})`,
                     filter: `brightness(${exposureSimulation ? brightness : 1}) blur(${blurAmount}px) ${visualFilters}`,
                     transform: `scale(${zoomFactor})`,
-                    opacity: appMode === AppMode.Studio ? 0.3 : 1 // Background is more subtle in studio
+                    opacity: appMode === AppMode.Studio ? 0.3 : 1, // Background is more subtle in studio
+                    boxShadow: `inset 0 0 ${vignettingAmount * 200}px rgba(0,0,0,${vignettingAmount})`
                   }}
                 />
               
                 <div 
-                  className="absolute inset-0 bg-cover bg-center transition-all duration-500 mix-blend-normal"
+                  className={`absolute inset-0 ${viewfinderFit ? 'bg-contain' : 'bg-cover'} bg-no-repeat bg-center transition-all duration-500 mix-blend-normal`}
                   style={{ 
                     backgroundImage: `url(${appMode === AppMode.Studio ? selectedStudioScene.image : selectedScene.image})`,
                     filter: `brightness(${exposureSimulation ? brightness : 1}) ${visualFilters}`,
@@ -1069,9 +1125,42 @@ export default function App() {
                             ? Math.max(25, 50 - blurAmount) 
                             : Math.max(15, 40 - blurAmount)
                         }% at ${10 + activeFocusPoint.x * 20}% ${20 + activeFocusPoint.y * 30}%)`,
-                    transform: `scale(${zoomFactor})`
+                    transform: `scale(${zoomFactor})`,
+                    boxShadow: `inset 0 0 ${vignettingAmount * 200}px rgba(0,0,0,${vignettingAmount})`
                   }}
                 />
+
+              {/* Viewfinder Controls Overlay */}
+              <div className="absolute top-4 right-4 flex flex-col gap-2 z-50 opacity-0 group-hover:opacity-100 transition-opacity">
+                <button 
+                  onClick={() => setShowLiveHistogram(!showLiveHistogram)}
+                  className={`p-2 backdrop-blur-md border border-white/10 rounded-full transition-all ${showLiveHistogram ? 'bg-yellow-500 text-black' : 'bg-black/50 text-white hover:bg-white/10'}`}
+                  title="Live Histogram"
+                >
+                  <Sparkles className="w-4 h-4" />
+                </button>
+                <button 
+                  onClick={() => setViewfinderFit(!viewfinderFit)}
+                  className={`p-2 backdrop-blur-md border border-white/10 rounded-full transition-all ${viewfinderFit ? 'bg-yellow-500 text-black' : 'bg-black/50 text-white hover:bg-white/10'}`}
+                  title={viewfinderFit ? "Fill Screen (Crop)" : "Fit Screen (Full Image)"}
+                >
+                  {viewfinderFit ? <Maximize2 className="w-4 h-4" /> : <Layers className="w-4 h-4" />}
+                </button>
+                <button 
+                  onClick={() => setShowGrid(!showGrid)}
+                  className={`p-2 backdrop-blur-md border border-white/10 rounded-full transition-all ${showGrid ? 'bg-yellow-500 text-black' : 'bg-black/50 text-white hover:bg-white/10'}`}
+                  title="Toggle Grid"
+                >
+                  <Grid3X3 className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Live Histogram Overlay */}
+              {showLiveHistogram && (
+                <div className="absolute bottom-20 right-4 w-48 p-2 bg-black/40 backdrop-blur-md rounded-xl border border-white/10 pointer-events-none">
+                  <Histogram brightness={brightness} meterBrightness={meterBrightness} />
+                </div>
+              )}
 
               {/* Focus Points Grid */}
               <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
@@ -1681,7 +1770,7 @@ export default function App() {
                         <button
                           key={cat}
                           onClick={() => {
-                            const firstSceneInCat = STUDIO_SCENES.find(s => s.category === cat);
+                            const firstSceneInCat = allStudioScenes.find(s => s.category === cat);
                             setStudioSettings({
                               ...studioSettings, 
                               category: cat,
@@ -1699,13 +1788,21 @@ export default function App() {
 
                     {/* Studio Scene Selection */}
                     <div className="space-y-3">
-                      <label className="text-[10px] text-zinc-500 uppercase font-bold block">Select Subject</label>
+                      <div className="flex items-center justify-between">
+                        <label className="text-[10px] text-zinc-500 uppercase font-bold block">Select Subject</label>
+                        <button 
+                          onClick={() => setShowCustomSceneModal(true)}
+                          className="p-1 bg-yellow-500/10 text-yellow-500 rounded hover:bg-yellow-500/20 transition-colors flex items-center gap-1 text-[8px] font-bold uppercase"
+                        >
+                          <Plus className="w-2 h-2" /> Aggiungi
+                        </button>
+                      </div>
                       <div className="grid grid-cols-2 gap-2">
-                        {STUDIO_SCENES.filter(s => s.category === studioSettings.category).map(scene => (
+                        {allStudioScenes.filter(s => s.category === studioSettings.category).map(scene => (
                           <button
                             key={scene.id}
                             onClick={() => setStudioSettings({...studioSettings, selectedSceneId: scene.id})}
-                            className={`relative aspect-video rounded-lg overflow-hidden border-2 transition-all ${
+                            className={`relative aspect-video rounded-lg overflow-hidden border-2 transition-all group/item ${
                               studioSettings.selectedSceneId === scene.id ? 'border-yellow-500 scale-[1.02]' : 'border-transparent opacity-60 hover:opacity-100'
                             }`}
                           >
@@ -1713,6 +1810,14 @@ export default function App() {
                             <div className="absolute inset-0 bg-gradient-to-t from-black/80 to-transparent flex items-end p-2">
                               <span className="text-[9px] font-bold leading-tight">{scene.name}</span>
                             </div>
+                            {scene.id.startsWith('custom-') && (
+                              <button
+                                onClick={(e) => handleDeleteCustomStudioScene(scene.id, e)}
+                                className="absolute top-1 right-1 p-1 bg-red-500/80 hover:bg-red-500 text-white rounded opacity-0 group-hover/item:opacity-100 transition-opacity"
+                              >
+                                <Trash2 className="w-2.5 h-2.5" />
+                              </button>
+                            )}
                           </button>
                         ))}
                       </div>
@@ -2006,7 +2111,7 @@ export default function App() {
                       <button
                         key={scene.id}
                         onClick={() => setSelectedScene(scene)}
-                        className={`relative aspect-video rounded-lg overflow-hidden border-2 transition-all ${
+                        className={`relative aspect-video rounded-lg overflow-hidden border-2 transition-all group/item ${
                           selectedScene.id === scene.id ? 'border-yellow-500 scale-[1.02]' : 'border-transparent opacity-60 hover:opacity-100'
                         }`}
                       >
@@ -2018,6 +2123,14 @@ export default function App() {
                           <div className="absolute top-1 right-1 px-1.5 py-0.5 bg-black/60 backdrop-blur-sm rounded text-[8px] font-bold text-yellow-500 uppercase">
                             {scene.condition}
                           </div>
+                        )}
+                        {scene.id.startsWith('custom-') && (
+                          <button
+                            onClick={(e) => handleDeleteCustomScene(scene.id, e)}
+                            className="absolute top-1 left-1 p-1 bg-red-500/80 hover:bg-red-500 text-white rounded opacity-0 group-hover/item:opacity-100 transition-opacity"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
                         )}
                       </button>
                     ))}
@@ -2850,12 +2963,21 @@ export default function App() {
                   <GraduationCap className="w-6 h-6 text-yellow-500" />
                   <h2 className="text-xl font-bold uppercase tracking-widest">Nikon Academy: Masterclass</h2>
                 </div>
-                <button 
-                  onClick={() => setShowExposureGuide(false)}
-                  className="p-2 hover:bg-white/10 rounded-full transition-colors"
-                >
-                  <X className="w-5 h-5" />
-                </button>
+                <div className="flex items-center gap-2">
+                  <button 
+                    onClick={generateManualPDF}
+                    className="flex items-center gap-2 px-4 py-2 bg-white/5 hover:bg-white/10 rounded-full transition-all text-[10px] font-bold uppercase tracking-wider text-zinc-400 hover:text-yellow-500 border border-white/5"
+                    title="Scarica Manuale PDF"
+                  >
+                    <FileText className="w-4 h-4" /> Manuale PDF
+                  </button>
+                  <button 
+                    onClick={() => setShowExposureGuide(false)}
+                    className="p-2 hover:bg-white/10 rounded-full transition-colors"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
               </div>
 
               {/* Tabs */}
@@ -2875,6 +2997,14 @@ export default function App() {
                   }`}
                 >
                   <Sparkles className="w-4 h-4" /> Consigli AI Personalizzati
+                </button>
+                <button
+                  onClick={() => setMasterclassTab("challenges")}
+                  className={`flex-1 py-4 text-xs font-bold uppercase tracking-widest transition-all flex items-center justify-center gap-2 ${
+                    masterclassTab === "challenges" ? "text-yellow-500 border-b-2 border-yellow-500 bg-yellow-500/5" : "text-zinc-500 hover:text-zinc-300"
+                  }`}
+                >
+                  <Zap className="w-4 h-4" /> Sfide Fotografiche
                 </button>
               </div>
 
@@ -2965,7 +3095,7 @@ export default function App() {
                       </p>
                     </section>
                   </>
-                ) : (
+                ) : masterclassTab === "ai-advice" ? (
                   <div className="space-y-8">
                     <section className="space-y-4">
                       <h3 className="text-lg font-bold text-yellow-500 flex items-center gap-2">
@@ -3118,6 +3248,73 @@ export default function App() {
                       </div>
                     </div>
                   </div>
+                ) : (
+                  <div className="space-y-8">
+                    <section className="space-y-4">
+                      <h3 className="text-lg font-bold text-yellow-500 flex items-center gap-2">
+                        <Zap className="w-5 h-5" /> Sfide Fotografiche Nikon
+                      </h3>
+                      <p className="text-zinc-400 leading-relaxed text-sm">
+                        Metti alla prova le tue abilità con queste sfide interattive. Completa gli obiettivi per sbloccare nuovi badge e migliorare la tua tecnica.
+                      </p>
+                    </section>
+
+                    <div className="grid gap-4">
+                      {[
+                        {
+                          title: "Il Ritratto Perfetto",
+                          desc: "Ottieni uno sfondo completamente sfocato (Bokeh) mantenendo il soggetto nitido.",
+                          goal: "Usa f/1.8 o f/2.8 con una focale di almeno 50mm.",
+                          difficulty: "Facile",
+                          icon: <Aperture className="w-5 h-5" />
+                        },
+                        {
+                          title: "Azione Congelata",
+                          desc: "Cattura un momento in movimento senza alcuna sfocatura.",
+                          goal: "Imposta un tempo di otturatore di almeno 1/1000s.",
+                          difficulty: "Medio",
+                          icon: <Clock className="w-5 h-5" />
+                        },
+                        {
+                          title: "Paesaggio Infinito",
+                          desc: "Assicurati che ogni dettaglio, dal primo piano all'infinito, sia perfettamente a fuoco.",
+                          goal: "Usa un diaframma chiuso (f/11 o f/16) e ISO 100.",
+                          difficulty: "Medio",
+                          icon: <Maximize2 className="w-5 h-5" />
+                        },
+                        {
+                          title: "Low Light Master",
+                          desc: "Scatta in condizioni di scarsa luce senza usare il flash e senza mosso.",
+                          goal: "Bilancia ISO alti e tempi di sicurezza (almeno 1/60s).",
+                          difficulty: "Difficile",
+                          icon: <Zap className="w-5 h-5" />
+                        }
+                      ].map((challenge, i) => (
+                        <div key={i} className="p-5 bg-white/5 rounded-2xl border border-white/10 hover:border-yellow-500/30 transition-all group">
+                          <div className="flex items-start gap-4">
+                            <div className="w-12 h-12 rounded-xl bg-zinc-800 flex items-center justify-center text-yellow-500 group-hover:scale-110 transition-transform">
+                              {challenge.icon}
+                            </div>
+                            <div className="flex-1 space-y-1">
+                              <div className="flex items-center justify-between">
+                                <h4 className="font-bold text-white">{challenge.title}</h4>
+                                <span className={`text-[8px] font-bold uppercase px-2 py-1 rounded-full ${
+                                  challenge.difficulty === 'Facile' ? 'bg-emerald-500/10 text-emerald-500' :
+                                  challenge.difficulty === 'Medio' ? 'bg-blue-500/10 text-blue-500' : 'bg-rose-500/10 text-rose-500'
+                                }`}>
+                                  {challenge.difficulty}
+                                </span>
+                              </div>
+                              <p className="text-xs text-zinc-400">{challenge.desc}</p>
+                              <div className="pt-2 flex items-center gap-2 text-[10px] text-yellow-500/70 font-bold italic">
+                                <Sparkles className="w-3 h-3" /> Obiettivo: {challenge.goal}
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
                 )}
               </div>
 
@@ -3198,22 +3395,42 @@ export default function App() {
                     className="w-[450px] border-l border-white/10 bg-zinc-900/50 overflow-y-auto custom-scrollbar p-8 space-y-8"
                   >
                     <div className="space-y-4">
-                      <div className="relative aspect-video rounded-xl overflow-hidden border border-white/10 shadow-2xl group">
-                        <img src={selectedPhoto.url} alt={selectedPhoto.scene} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+                      <div 
+                        className={`relative aspect-video rounded-xl overflow-hidden border border-white/10 shadow-2xl group cursor-pointer bg-black ${showProFrame ? 'p-6 bg-white' : ''}`}
+                        onClick={() => setGalleryFit(!galleryFit)}
+                        title="Click to toggle Fit/Fill"
+                      >
+                        <div className={`w-full h-full relative overflow-hidden ${showProFrame ? 'shadow-lg border border-zinc-200' : ''}`}>
+                          <img 
+                            src={selectedPhoto.url} 
+                            alt={selectedPhoto.scene} 
+                            className={`w-full h-full ${galleryFit || showProFrame ? 'object-contain' : 'object-cover'} transition-all duration-300`} 
+                            referrerPolicy="no-referrer" 
+                          />
+                        </div>
                         
+                        {!showProFrame && (
+                          <div className="absolute top-2 right-2 opacity-0 group-hover:opacity-100 transition-opacity">
+                            <div className="bg-black/60 backdrop-blur-md p-1.5 rounded-lg text-[8px] font-bold uppercase text-white flex items-center gap-1">
+                              {galleryFit ? <Maximize2 className="w-3 h-3" /> : <Layers className="w-3 h-3" />}
+                              {galleryFit ? 'Fill' : 'Fit'}
+                            </div>
+                          </div>
+                        )}
+
                         {/* Nikon Style EXIF Overlay (Watermark) */}
-                        <div className="absolute bottom-0 left-0 right-0 bg-black/60 backdrop-blur-sm px-3 py-1.5 flex items-center justify-between text-[7px] font-mono text-white/90 border-t border-white/10">
+                        <div className={`absolute bottom-0 left-0 right-0 ${showProFrame ? 'bg-white text-black py-4 px-6 border-t-0' : 'bg-black/60 backdrop-blur-sm px-3 py-1.5 border-t border-white/10 text-white/90'} flex items-center justify-between text-[7px] font-mono`}>
                           <div className="flex items-center gap-3">
-                            <span className="font-bold text-yellow-500 tracking-tighter">NIKON PRO SIMULATOR</span>
+                            <span className={`font-bold ${showProFrame ? 'text-zinc-900' : 'text-yellow-500'} tracking-tighter`}>NIKON PRO SIMULATOR</span>
                             <span className="opacity-60">|</span>
                             <span>{selectedPhoto.camera}</span>
                             <span className="opacity-60">•</span>
                             <span>{selectedPhoto.lens}</span>
                           </div>
                           <div className="flex items-center gap-3">
-                            <span className="text-yellow-500">f/{selectedPhoto.settings.aperture.toFixed(1)}</span>
+                            <span className={showProFrame ? 'text-zinc-600' : 'text-yellow-500'}>f/{selectedPhoto.settings.aperture.toFixed(1)}</span>
                             <span>{SHUTTER_SPEEDS.find(s => Math.abs(s.value - selectedPhoto.settings.shutterSpeed) < 0.0001)?.label || selectedPhoto.settings.shutterSpeed}</span>
-                            <span className="text-yellow-500">ISO {selectedPhoto.settings.iso}</span>
+                            <span className={showProFrame ? 'text-zinc-600' : 'text-yellow-500'}>ISO {selectedPhoto.settings.iso}</span>
                             <span>{selectedPhoto.settings.focalLength}mm</span>
                           </div>
                         </div>
@@ -3224,6 +3441,13 @@ export default function App() {
                           <p className="text-xs text-zinc-500 font-mono">{selectedPhoto.timestamp}</p>
                         </div>
                         <div className="flex gap-2">
+                          <button 
+                            onClick={() => setShowProFrame(!showProFrame)}
+                            className={`p-2 rounded-lg transition-colors flex items-center gap-2 text-[10px] font-bold uppercase ${showProFrame ? 'bg-yellow-500 text-black' : 'bg-white/5 text-zinc-400 hover:bg-white/10'}`}
+                            title="Toggle Professional Frame"
+                          >
+                            <Maximize2 className="w-4 h-4" /> Frame
+                          </button>
                           <button 
                             onClick={() => {
                               const link = document.createElement('a');
@@ -3353,7 +3577,7 @@ export default function App() {
             >
               <div className="flex items-center justify-between mb-6">
                 <h3 className="text-lg font-bold text-white flex items-center gap-2">
-                  <Plus className="w-5 h-5 text-yellow-500" /> Aggiungi Scena
+                  <Plus className="w-5 h-5 text-yellow-500" /> {appMode === AppMode.Studio ? 'Aggiungi Soggetto Studio' : 'Aggiungi Scena'}
                 </h3>
                 <button 
                   onClick={() => setShowCustomSceneModal(false)}
@@ -3365,10 +3589,10 @@ export default function App() {
 
               <div className="space-y-4">
                 <div className="space-y-2">
-                  <label className="text-[10px] text-zinc-500 uppercase font-bold">Nome della Scena</label>
+                  <label className="text-[10px] text-zinc-500 uppercase font-bold">{appMode === AppMode.Studio ? 'Nome del Soggetto' : 'Nome della Scena'}</label>
                   <input 
                     type="text"
-                    placeholder="Esempio: Tramonto in Spiaggia"
+                    placeholder={appMode === AppMode.Studio ? "Esempio: Modella Fashion" : "Esempio: Tramonto in Spiaggia"}
                     value={newSceneForm.name}
                     onChange={(e) => setNewSceneForm({...newSceneForm, name: e.target.value})}
                     className="w-full bg-black border border-white/10 rounded-xl px-4 py-3 text-sm focus:outline-none focus:border-yellow-500 transition-colors"
